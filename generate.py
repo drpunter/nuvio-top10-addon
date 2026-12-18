@@ -61,7 +61,7 @@ def options():
         "count": integer("TOP_N", 25, 1, 25),
         "region": env("REGION", "US").upper(),
         "overlap": number("NUMBER_OVERLAP", .40, .18, .60),
-        "provider_limit": integer("MAX_PROVIDER_LOGOS", 3, 0, 5),
+        "provider_limit": integer("MAX_PROVIDER_LOGOS", 1, 0, 1),
         "show_provider": flag("SHOW_PROVIDER_LOGOS"),
         "show_rating": flag("SHOW_RATING"),
         "show_genre": flag("SHOW_GENRE"),
@@ -258,7 +258,7 @@ def dedupe_providers(raw, region, limit):
 
 @functools.lru_cache(maxsize=80)
 def provider_icon(path):
-    return image_request(image_path(path, "w92"))
+    return image_request(image_path(path, "w300"))
 
 def certification_for(detail, kind, region):
     if kind == "series":
@@ -372,7 +372,18 @@ def render_card(rank, art, clean, title, logo, provider_images, fields, cert, op
         for im in icons:
             if im is not None:
                 tile=ImageOps.contain(im,(icon_side,icon_side),Image.Resampling.LANCZOS)
-                tile_base=Image.new("RGBA",(icon_side,icon_side),(22,24,30,250))
+                # Some transparent network wordmarks (e.g. black lettering)
+                # need a light badge to remain legible against dark artwork.
+                sample=im.convert("RGBA").copy()
+                sample.thumbnail((64,64))
+                samples=(sample.get_flattened_data() if hasattr(sample,"get_flattened_data") else list(sample.getdata()))
+                pixels=[p for p in samples if p[3]>=160]
+                has_transparency=any(p[3]<80 for p in samples)
+                dark_logo=bool(pixels) and has_transparency and sum(
+                    .2126*p[0]+.7152*p[1]+.0722*p[2] for p in pixels
+                )/len(pixels)<95
+                tile_base=Image.new("RGBA",(icon_side,icon_side),
+                    (240,242,245,255) if dark_logo else (22,24,30,250))
                 tile_base.alpha_composite(tile,((icon_side-tile.width)//2,(icon_side-tile.height)//2))
                 panel.alpha_composite(rounded_layer(tile_base,11),(x,22))
                 x+=icon_side+8
@@ -393,6 +404,46 @@ def safe_name(item):
 def provider_images_for(providers):
     return [img for p in providers if (img:=provider_icon(p.get("logo_path"))) is not None]
 
+def primary_brand(kind, detail, providers):
+    """Original TV network when TMDB identifies a single network.
+    The networks array is not guaranteed to be chronological. For genuinely
+    ambiguous series, omit the logo rather than mislabel a current distributor
+    as the originating broadcaster. Movies lack an equivalent network field;
+    use the highest-priority subscription/free/ad-supported regional provider.
+    """
+    if kind != "series":
+        return providers[0] if providers else None
+    unique = {}
+    for network in detail.get("networks") or []:
+        if not isinstance(network, dict):
+            continue
+        name = str(network.get("name") or "").strip()
+        if not name:
+            continue
+        canonical = re.sub(r"[^a-z0-9]+", "", name.casefold())
+        # Apple TV and Apple TV+ are the same service in this context.
+        if canonical in ("appletv", "appletvplus"):
+            canonical = "appletv"
+        previous = unique.get(canonical)
+        if previous is None or (not previous.get("logo_path") and network.get("logo_path")):
+            unique[canonical] = network
+    if len(unique) != 1:
+        return None
+    network = next(iter(unique.values()))
+    if not network.get("logo_path") and network.get("id"):
+        info = tmdb(f"network/{network['id']}")
+        network = {**network, **(info or {})}
+    return network
+
+def primary_brand_images(kind, detail, providers, opt):
+    if not opt["show_provider"] or opt["provider_limit"] < 1:
+        return []
+    choice = primary_brand(kind, detail, providers)
+    if choice is None or not choice.get("logo_path"):
+        return []
+    im = provider_icon(choice["logo_path"])
+    return [im] if im is not None else []
+
 def build_item(kind, item, rank, cat, opt, site):
     tid=numeric_tmdb(item,kind)
     tmdb_kind="movie" if kind=="movie" else "tv"
@@ -400,7 +451,7 @@ def build_item(kind, item, rank, cat, opt, site):
     title,year,genres,rating,rating_label=title_fields(item,detail)
     raw=tmdb(f"{tmdb_kind}/{tid}/watch/providers") if tid else {}
     providers=dedupe_providers(raw,opt["region"],10)
-    icons=provider_images_for(providers[:opt["provider_limit"]]) if opt["show_provider"] else []
+    icons=primary_brand_images(kind,detail,providers,opt)
     cert=certification_for(detail,kind,opt["region"])
     clean=first_good([item.get("background"),item.get("backdrop"),image_path(detail.get("backdrop_path"))],wide=True)
     styled=False
@@ -501,7 +552,7 @@ def main():
     write_json(OUT/"manifest.json",{
       "id":"community.top10today","version":f"2.{now.strftime('%Y%m%d')}.{now.strftime('%H%M%S')}",
       "name":"Ranked Daily Catalogs",
-      "description":f"Top {opt['count']} titles per BetterPosters row in original order. Provider logos reflect {opt['region']} availability, not regional audience rankings. This product uses the TMDB API but is not endorsed or certified by TMDB. Provider availability by JustWatch.",
+      "description":f"Top {opt['count']} titles per BetterPosters row in original order. TV badges identify the network when unambiguous; movie badges represent one {opt['region']} availability provider, not regional audience rankings. This product uses the TMDB API but is not endorsed or certified by TMDB. Provider availability by JustWatch.",
       "logo":site+"/logo.png","resources":["catalog"],"types":["movie","series"],"idPrefixes":["tt","tmdb:"],
       "catalogs":catalogs,"behaviorHints":{"configurable":False,"configurationRequired":False}
     })
@@ -510,7 +561,7 @@ def main():
 <style>body{background:#121722;color:#e9edf5;font:16px system-ui;margin:auto;max-width:1200px;padding:24px}a{color:#9dd7ff}h2{margin-top:40px}ol{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}li{border-radius:10px;overflow:hidden;background:#202635}li img{width:100%;display:block}li span{display:block;padding:10px}p{color:#aab5c5}</style><h1>Ranked Daily Catalogs</h1>'''
     page+=f'<p><a href="{html.escape(site+"/manifest.json",quote=True)}">Manifest URL</a> · Generated {html.escape(now.isoformat())}</p>'
     page+="".join(sections)
-    page+='<p>Ranking order and source catalogs: BetterPosters. Data and artwork enrichment: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability information: JustWatch.</p></html>'
+    page+='<p>Ranking order and source catalogs: BetterPosters. Data and artwork enrichment: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. TV network information: TMDB. Movie streaming availability information: JustWatch.</p></html>'
     (OUT/"index.html").write_text(page,"utf-8")
     print("Success: both catalogs retain the source rank and have landscape artwork.")
     return 0
@@ -522,4 +573,3 @@ if __name__=="__main__":
         # Error text from our own validation is safe; remote URLs are never printed.
         print("Build failed:",type(e).__name__,str(e) if isinstance(e,(RuntimeError,ValueError)) else "",file=sys.stderr)
         raise SystemExit(1)
-
