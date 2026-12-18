@@ -22,11 +22,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "dist"
-W, H = 1280, 720
+W, H = 1080, 1080
+PANEL_H = 1000
+PANEL_W = round(PANEL_H * 2 / 3)
+PANEL_X = W - PANEL_W - 18
+PANEL_Y = (H - PANEL_H) // 2
 RELEASE = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S")
 USER_AGENT = "NuvioRankedArtwork/2.0"
 CATALOGS = (
@@ -58,7 +62,7 @@ def flag(name, default=True):
 
 def options():
     return {
-        "count": integer("TOP_N", 25, 1, 25),
+        "count": integer("TOP_N", 10, 1, 10),
         "region": env("REGION", "US").upper(),
         "overlap": number("NUMBER_OVERLAP", .40, .18, .60),
         "provider_limit": integer("MAX_PROVIDER_LOGOS", 1, 0, 1),
@@ -67,7 +71,7 @@ def options():
         "show_genre": flag("SHOW_GENRE"),
         "show_year": flag("SHOW_YEAR"),
         "show_certification": flag("SHOW_AGE_RATING"),
-        "art_mode": env("ART_MODE", "auto").lower(),
+        "art_mode": env("ART_MODE", "portrait").lower(),
         "wide_pattern": env("BETTERPOSTERS_WIDE_PATTERN"),
         "workers": integer("WORKERS", 6, 1, 12),
     }
@@ -304,79 +308,69 @@ def resolve_pattern(pattern, item, tid, kind):
         pattern=pattern.replace(key,urllib.parse.quote(value,safe=":"))
     return pattern if "{" not in pattern and pattern.startswith("https://") else None
 
-def render_card(rank, art, clean, title, logo, provider_images, fields, cert, opt, styled=False):
-    # True alpha outside the rank and image. No backdrop, tint or outer shadow.
-    canvas = Image.new("RGBA",(W,H),(0,0,0,0))
-    panel_w = 960
-    panel_h = panel_w * 9 // 16
-    px = W-panel_w-18
-    py = (H-panel_h)//2
-    panel = rgba_cover(art,(panel_w,panel_h))
-    if not styled:
-        panel.alpha_composite(gradient_bottom(panel.size,height_fraction=.31,strength=204))
-        d=ImageDraw.Draw(panel)
-        title_,year,genres,rating,label=fields
-        details=[]
-        if opt["show_genre"] and genres:
-            details.append(genres[0])
-        if opt["show_year"] and year:
-            details.append(year)
-        if opt["show_rating"] and rating:
-            try:
-                # Match the requested number-only 0–100 treatment, not an IMDb badge.
-                details.append(str(round(float(rating)*10)))
-            except (TypeError,ValueError):
-                pass
-        margin=28
-        bottom=panel_h-margin
-        right_w=int(panel_w*.46)
-        left_w=panel_w-2*margin-right_w-22 if details else int(panel_w*.67)
-        if logo is not None and logo.getbbox():
-            lg=logo.copy().convert("RGBA")
-            lg=lg.crop(lg.getbbox())
-            lg.thumbnail((left_w,int(panel_h*.25)),Image.Resampling.LANCZOS)
-            panel.alpha_composite(lg,(margin,bottom-lg.height))
-        else:
-            f=fit_font(title[:100],left_w,int(panel_h*.20),start=62)
-            l,t,r,b=f.getbbox(title[:100])
-            d.text((margin-l,bottom-b),title[:100],font=f,fill=(250,250,252,255))
-        if details:
-            fit_text(d,"  ·  ".join(details),(panel_w-margin-right_w,bottom-32,right_w,32),
-                     (239,241,245,255),size=27,align="right")
-
-    # Limit overlap for two digits so 10–25 remain legible. Draw a tall
-    # numeral to a separate layer and condense its width if necessary.
+def rank_layer(rank,opt):
+    # Build the hollow numeral independently: its alpha fades horizontally
+    # towards the point where the portrait overlaps it.
     text=str(rank)
-    fraction=opt["overlap"] if len(text)==1 else min(opt["overlap"],.12)
-    available=max(80,px-25)
-    max_width=int(available/(1-fraction))
-    max_height=int(panel_h*(.91 if len(text)==1 else .67))
-    face=fit_font(text,4096,max_height,start=int(panel_h*1.55))
+    fraction=opt["overlap"] if len(text)==1 else min(opt["overlap"],.10)
+    available=PANEL_X-20
+    max_width=round(available/(1-fraction))
+    max_height=round(PANEL_H*(.94 if len(text)==1 else .57))
+    face=fit_font(text,4096,max_height,start=round(PANEL_H*1.55))
     l,t,r,b=face.getbbox(text)
     tw,th=r-l,b-t
-    stroke=max(4,int(th*.027))
-    stamp=Image.new("RGBA",(tw+2*stroke+4,th+2*stroke+4),(0,0,0,0))
-    ImageDraw.Draw(stamp).text((stroke+2-l,stroke+2-t),text,font=face,fill=(0,0,0,0),
-        stroke_width=stroke,stroke_fill=(218,225,234,255))
+    stroke=max(5,round(th*.018))
+    stamp=Image.new("RGBA",(tw+2*stroke+6,th+2*stroke+6),(0,0,0,0))
+    ImageDraw.Draw(stamp).text((stroke+3-l,stroke+3-t),text,font=face,fill=(0,0,0,0),
+        stroke_width=stroke,stroke_fill=(205,213,222,255))
     if stamp.width>max_width:
         stamp=stamp.resize((max_width,stamp.height),Image.Resampling.LANCZOS)
     hidden=round(stamp.width*fraction)
-    nx=px-(stamp.width-hidden)
-    ny=(H-stamp.height)//2
+    visible=max(1,stamp.width-hidden)
+    # Leave the left side prominent and soften the visible rightmost outline.
+    # Behind the opaque poster it fades to zero, fading by alpha, not black fill.
+    values=[]
+    for x in range(stamp.width):
+        if x<=visible:
+            position=x/max(1,visible)
+            level=round(235-166*position**1.50)
+        else:
+            level=round(69*max(0,1-(x-visible)/max(1,hidden)))
+        values.append(max(0,min(255,level)))
+    strip=Image.new("L",(stamp.width,1))
+    strip.putdata(values)
+    gradient=strip.resize(stamp.size)
+    stamp.putalpha(ImageChops.multiply(stamp.getchannel("A"),gradient))
+    return stamp,PANEL_X-visible,(H-stamp.height)//2
+
+def render_card(rank,art,clean,title,logo,provider_images,fields,cert,opt,styled=False):
+    # Square RGBA tile; portrait is full height on the right.
+    canvas=Image.new("RGBA",(W,H),(0,0,0,0))
+    stamp,nx,ny=rank_layer(rank,opt)
     canvas.alpha_composite(stamp,(nx,ny))
+    panel=rgba_cover(art,(PANEL_W,PANEL_H))
+    # Native portrait artwork already contains its title. Add lettering only
+    # to a last-resort backdrop or neutral fallback, never over a full poster.
+    if not styled:
+        panel.alpha_composite(gradient_bottom(panel.size,height_fraction=.37,strength=215))
+        if logo is not None and logo.getbbox():
+            lg=logo.copy().convert("RGBA")
+            lg=lg.crop(lg.getbbox())
+            lg.thumbnail((PANEL_W-48,round(PANEL_H*.22)),Image.Resampling.LANCZOS)
+            panel.alpha_composite(lg,((PANEL_W-lg.width)//2,PANEL_H-55-lg.height))
+        else:
+            fit_text(ImageDraw.Draw(panel),title[:100],(24,PANEL_H-180,PANEL_W-48,120),
+                     (250,250,252,255),size=64)
     if opt["show_provider"] and provider_images and opt["provider_limit"]:
-        # A single free-floating mark, never a square or background tile.
         mark=provider_images[0]
         if mark.mode!="RGBA" or mark.getchannel("A").getextrema()[0]>=50:
             mark=symbol_only(mark)
         if mark is not None:
-            mark=ImageOps.contain(mark,(145,100),Image.Resampling.LANCZOS)
-            panel.alpha_composite(mark,(panel_w-24-mark.width,24))
-
-    panel=rounded_layer(panel,17)
-    pd=ImageDraw.Draw(panel)
-    pd.rounded_rectangle((1,1,panel_w-2,panel_h-2),radius=17,outline=(255,255,255,42),width=2)
-    canvas.alpha_composite(panel,(px,py))
+            mark=ImageOps.contain(mark,(round(PANEL_W*.25),round(PANEL_H*.09)),Image.Resampling.LANCZOS)
+            # Single logo without a tile. Top-left matches the reference.
+            panel.alpha_composite(mark,(23,23))
+    panel=rounded_layer(panel,12)
+    canvas.alpha_composite(panel,(PANEL_X,PANEL_Y))
     return canvas
 
 def safe_name(item):
@@ -496,38 +490,35 @@ def primary_brand_images(kind, detail, providers, opt):
             return [mark]
     return []
 
+def portrait_image(url):
+    im=image_request(url)
+    return im if im is not None and im.width>=180 and .46<=im.width/im.height<=.81 else None
+
 def select_artwork(item,detail,tid,kind,opt):
-    # Prefer the actual backdrop URLs supplied by BetterPosters, including
-    # its provider-selected image. Compose labels only on unstyled artwork.
-    source_clean=first_good([item.get("background"),item.get("backdrop"),
-                            item.get("backdropUrl"),item.get("fanart")],wide=True)
-    clean=source_clean
+    # Use the original BetterPosters portrait exactly as delivered (it may
+    # already have customized title art, ratings, genre and other badges).
+    clean=first_good([item.get("background"),item.get("backdrop"),
+                      item.get("backdropUrl"),item.get("fanart")],wide=True)
     if clean is None:
         clean=wide_image(image_path(detail.get("backdrop_path")))
-    if opt["art_mode"] not in ("backdrop","layout"):
-        preferred=resolve_pattern(opt["wide_pattern"],item,tid,kind)
-        for candidate in (preferred,item.get("landscapePoster"),item.get("landscape_poster"),item.get("poster")):
-            art=wide_image(candidate)
-            if art is not None:
-                # A known pre-rendered BetterPosters image must be left intact.
-                host=urllib.parse.urlsplit(candidate).hostname or ""
-                styled=bool(candidate==preferred or host=="btttr.cc" or host.endswith(".btttr.cc"))
-                return art,clean,styled,"BetterPosters finished landscape" if styled else "BetterPosters catalog wide artwork"
+    source_urls=[item.get("portraitPoster"),item.get("portrait_poster"),item.get("poster")]
+    fallback=image_path(detail.get("poster_path"),"w780")
+    candidates=[(url,"BetterPosters catalog portrait") for url in source_urls]
+    if opt.get("art_mode")=="tmdb":
+        candidates=[(fallback,"TMDB portrait")]+candidates
+    else:
+        candidates.append((fallback,"TMDB fallback portrait"))
+    seen=set()
+    for url,origin in candidates:
+        if not isinstance(url,str) or not url or url in seen:
+            continue
+        seen.add(url)
+        art=portrait_image(url)
+        if art is not None:
+            return art,clean,True,origin
     if clean is not None:
-        return clean,clean,False,"BetterPosters catalog backdrop" if source_clean is not None else "TMDB fallback backdrop"
-    if opt["art_mode"] in ("backdrop","layout"):
-        for candidate in (item.get("landscapePoster"),item.get("landscape_poster"),item.get("poster")):
-            if not isinstance(candidate,str):
-                continue
-            host=urllib.parse.urlsplit(candidate).hostname or ""
-            if host=="btttr.cc" or host.endswith(".btttr.cc"):
-                continue # A finished image may have its own inseparable descriptors.
-            art=wide_image(candidate)
-            if art is not None:
-                return art,art,False,"BetterPosters catalog wide fallback"
-    # Avoid cropping a finished portrait into a landscape frame. Preserve the
-    # ranked title with a neutral fallback when no genuine wide image exists.
-    return placeholder(str(item.get("name") or "Untitled")),None,False,"placeholder (no wide image)"
+        return clean,clean,False,"portrait crop of fallback backdrop"
+    return Image.new("RGBA",(PANEL_W,PANEL_H),(31,38,52,255)),None,False,"placeholder (no portrait image)"
 
 def build_item(kind, item, rank, cat, opt, site):
     tid=numeric_tmdb(item,kind)
@@ -547,13 +538,13 @@ def build_item(kind, item, rank, cat, opt, site):
     card=render_card(rank,art,clean,title,logo,icons,(title,year,genres,rating,rating_label),cert,opt,styled)
     # Include build ID in filenames: clients must not keep yesterday's image.
     stem=f"{cat}-{rank:02}-{safe_name(item)}-{RELEASE}"
-    wide_file=stem+"-wide.png"
-    card.save(OUT/"img"/wide_file,"PNG",optimize=True)
+    square_file=stem+"-square.png"
+    card.save(OUT/"img"/square_file,"PNG",optimize=True)
     bg_file=stem+"-bg.jpg"
     rgba_cover(clean if clean is not None else art,(1920,1080)).convert("RGB").save(OUT/"img"/bg_file,"JPEG",quality=86,optimize=True)
     meta={"id":item["id"],"type":kind,"name":title,
-          "poster":f"{site}/img/{wide_file}","posterShape":"landscape",
-          "landscapePoster":f"{site}/img/{wide_file}","background":f"{site}/img/{bg_file}"}
+          "poster":f"{site}/img/{square_file}","posterShape":"square",
+          "background":f"{site}/img/{bg_file}"}
     description=str(item.get("description") or detail.get("overview") or "")
     if providers:
         availability=", ".join(p["name"] for p in providers[:5])
@@ -633,7 +624,7 @@ def main():
     page+="".join(sections)
     page+='<p>Ranking order and source catalogs: BetterPosters. Data and artwork enrichment: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. TV network information: TMDB. Movie streaming availability information: JustWatch.</p></html>'
     (OUT/"index.html").write_text(page,"utf-8")
-    print("Success: both catalogs retain the source rank and have landscape artwork.")
+    print("Success: both catalogs retain the source rank and have square ranked portrait artwork.")
     return 0
 
 if __name__=="__main__":
