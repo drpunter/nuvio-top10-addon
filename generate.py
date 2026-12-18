@@ -143,8 +143,10 @@ def source_rows(manifest_url, count):
             seen_pages.add(sig)
             items.extend(batch)
         selected = items[:count]
-        if len(selected) != count:
-            raise RuntimeError(f"BetterPosters returned only {len(selected)} of {count} requested {kind} titles; keeping previous deployment")
+        if not selected:
+            raise RuntimeError(f"BetterPosters returned no {kind} titles; keeping previous deployment")
+        if len(selected) < count:
+            print(f"::warning::BetterPosters returned {len(selected)} of {count} requested {kind} titles; publishing available titles in original order")
         for rank, item in enumerate(selected, 1):
             if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
                 raise RuntimeError(f"Invalid {kind} at rank {rank}; refusing to change the upstream order")
@@ -552,7 +554,7 @@ def main():
     write_json(OUT/"manifest.json",{
       "id":"community.top10today","version":f"2.{now.strftime('%Y%m%d')}.{now.strftime('%H%M%S')}",
       "name":"Ranked Daily Catalogs",
-      "description":f"Top {opt['count']} titles per BetterPosters row in original order. TV badges identify the network when unambiguous; movie badges represent one {opt['region']} availability provider, not regional audience rankings. This product uses the TMDB API but is not endorsed or certified by TMDB. Provider availability by JustWatch.",
+      "description":f"Up to {opt['count']} titles per BetterPosters row in original order. TV badges identify the network when unambiguous; movie badges represent one {opt['region']} availability provider, not regional audience rankings. This product uses the TMDB API but is not endorsed or certified by TMDB. Provider availability by JustWatch.",
       "logo":site+"/logo.png","resources":["catalog"],"types":["movie","series"],"idPrefixes":["tt","tmdb:"],
       "catalogs":catalogs,"behaviorHints":{"configurable":False,"configurationRequired":False}
     })
