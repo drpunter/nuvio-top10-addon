@@ -1,11 +1,9 @@
 name: Build & publish Top 10 addon
 
 on:
-  schedule:
-    - cron: "23 */3 * * *"      # every 3 hours (UTC)
-  push:
-    branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 */3 * * *'
 
 permissions:
   contents: read
@@ -13,49 +11,58 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: ranked-daily-catalogs-pages
+  cancel-in-progress: false
 
 jobs:
   build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        id: pages
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+      - name: Run offline tests
+        run: |
+          if [ -d tests ]; then python -m unittest discover -s tests -v; fi
+      - name: Generate ranked artwork and catalogs
+        env:
+          SITE_URL: ${{ vars.SITE_URL || steps.pages.outputs.base_url }}
+          BETTERPOSTERS_MANIFEST_URL: ${{ secrets.BETTERPOSTERS_MANIFEST_URL }}
+          BETTERPOSTERS_WIDE_PATTERN: ${{ secrets.BETTERPOSTERS_WIDE_PATTERN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          REGION: ${{ vars.REGION || 'US' }}
+          TOP_N: ${{ vars.TOP_N || '25' }}
+          NUMBER_OVERLAP: ${{ vars.NUMBER_OVERLAP || '0.40' }}
+          ART_MODE: ${{ vars.ART_MODE || 'auto' }}
+          SHOW_PROVIDER_LOGOS: ${{ vars.SHOW_PROVIDER_LOGOS || 'true' }}
+          MAX_PROVIDER_LOGOS: ${{ vars.MAX_PROVIDER_LOGOS || '3' }}
+          SHOW_RATING: ${{ vars.SHOW_RATING || 'true' }}
+          SHOW_GENRE: ${{ vars.SHOW_GENRE || 'true' }}
+          SHOW_YEAR: ${{ vars.SHOW_YEAR || 'true' }}
+          SHOW_AGE_RATING: ${{ vars.SHOW_AGE_RATING || 'true' }}
+        run: python generate.py
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - run: pip install --quiet pillow
-
-      - name: Generate catalogs and artwork
-        env:
-          # Public URL the addon will be served from. Override with a repository variable named SITE_URL
-          # if you use a custom domain or a <user>.github.io root repo.
-          SITE_URL: ${{ vars.SITE_URL != '' && vars.SITE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
-          # Ranking sources (repository secrets). Each one that is set joins the consensus; Cinemeta is always on.
-          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}   # Trakt "most watched" — real plays by real users
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}         # TMDB "trending today"
-          # Optional repository variables
-          TRAKT_PERIOD: ${{ vars.TRAKT_PERIOD != '' && vars.TRAKT_PERIOD || 'weekly' }}   # daily | weekly | monthly | yearly
-          SOURCES: ${{ vars.SOURCES }}                      # e.g. "trakt" to use Trakt alone instead of the consensus
-          TOP_N: ${{ vars.TOP_N != '' && vars.TOP_N || '10' }}
-          REGION: ${{ vars.REGION != '' && vars.REGION || 'US' }}          # country for the "Top 10 in …" rows
-          ROWS: ${{ vars.ROWS != '' && vars.ROWS || 'global,region' }}     # global | region | trending
-          POSTER_STYLE: ${{ vars.POSTER_STYLE != '' && vars.POSTER_STYLE || 'overlay' }}   # overlay | merged
-          WIDE_STYLE: ${{ vars.WIDE_STYLE != '' && vars.WIDE_STYLE || 'poster' }}   # poster | merged | backdrop
-        run: python generate.py
-
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-
-      - id: deployment
+      - name: Deploy
         uses: actions/deploy-pages@v4
+        id: deployment
