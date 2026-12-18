@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "dist"
@@ -305,42 +305,44 @@ def resolve_pattern(pattern, item, tid, kind):
     return pattern if "{" not in pattern and pattern.startswith("https://") else None
 
 def render_card(rank, art, clean, title, logo, provider_images, fields, cert, opt, styled=False):
-    # Composite a large numeral first, then cover part of it with a real 16:9 image.
-    anchor = rgba_cover(clean if clean is not None else art,(W,H))
-    background = anchor.filter(ImageFilter.GaussianBlur(42))
-    background.alpha_composite(Image.new("RGBA",(W,H),(10,12,16,216)))
-    canvas = background
+    # True alpha outside the rank and image. No backdrop, tint or outer shadow.
+    canvas = Image.new("RGBA",(W,H),(0,0,0,0))
     panel_w = 960
     panel_h = panel_w * 9 // 16
     px = W-panel_w-18
     py = (H-panel_h)//2
     panel = rgba_cover(art,(panel_w,panel_h))
     if not styled:
-        panel.alpha_composite(gradient_bottom(panel.size))
+        panel.alpha_composite(gradient_bottom(panel.size,height_fraction=.31,strength=204))
         d=ImageDraw.Draw(panel)
-        if logo is not None and logo.getbbox():
-            lg=logo.copy().convert("RGBA")
-            lg=lg.crop(lg.getbbox())
-            lg.thumbnail((int(panel_w*.63),int(panel_h*.24)),Image.Resampling.LANCZOS)
-            panel.alpha_composite(lg,(30,panel_h-75-lg.height))
-        else:
-            fit_text(d,title[:100],(30,panel_h-166,int(panel_w*.77),92),(250,250,252,255),size=65)
         title_,year,genres,rating,label=fields
         details=[]
         if opt["show_genre"] and genres:
             details.append(genres[0])
         if opt["show_year"] and year:
             details.append(year)
-        if opt["show_certification"] and cert:
-            details.append(cert)
-        if details:
-            fit_text(d,"  ·  ".join(details),(30,panel_h-57,int(panel_w*.71),33),(237,239,243,255),bold=False,size=26)
         if opt["show_rating"] and rating:
-            badge=f"{label} {rating}"
-            f=font(25,False)
-            bw=int(d.textlength(badge,font=f))+28
-            d.rounded_rectangle((panel_w-bw-22,panel_h-60,panel_w-22,panel_h-18),radius=11,fill=(14,18,25,238),outline=(220,222,228,130),width=1)
-            fit_text(d,badge,(panel_w-bw-8,panel_h-58,bw-22,37),(255,227,140,255),bold=False,size=25)
+            try:
+                # Match the requested number-only 0–100 treatment, not an IMDb badge.
+                details.append(str(round(float(rating)*10)))
+            except (TypeError,ValueError):
+                pass
+        margin=28
+        bottom=panel_h-margin
+        right_w=int(panel_w*.46)
+        left_w=panel_w-2*margin-right_w-22 if details else int(panel_w*.67)
+        if logo is not None and logo.getbbox():
+            lg=logo.copy().convert("RGBA")
+            lg=lg.crop(lg.getbbox())
+            lg.thumbnail((left_w,int(panel_h*.25)),Image.Resampling.LANCZOS)
+            panel.alpha_composite(lg,(margin,bottom-lg.height))
+        else:
+            f=fit_font(title[:100],left_w,int(panel_h*.20),start=62)
+            l,t,r,b=f.getbbox(title[:100])
+            d.text((margin-l,bottom-b),title[:100],font=f,fill=(250,250,252,255))
+        if details:
+            fit_text(d,"  ·  ".join(details),(panel_w-margin-right_w,bottom-32,right_w,32),
+                     (239,241,245,255),size=27,align="right")
 
     # Limit overlap for two digits so 10–25 remain legible. Draw a tall
     # numeral to a separate layer and condense its width if necessary.
@@ -354,51 +356,28 @@ def render_card(rank, art, clean, title, logo, provider_images, fields, cert, op
     tw,th=r-l,b-t
     stroke=max(4,int(th*.027))
     stamp=Image.new("RGBA",(tw+2*stroke+4,th+2*stroke+4),(0,0,0,0))
-    ImageDraw.Draw(stamp).text((stroke+2-l,stroke+2-t),text,font=face,fill=(20,24,30,255),
+    ImageDraw.Draw(stamp).text((stroke+2-l,stroke+2-t),text,font=face,fill=(0,0,0,0),
         stroke_width=stroke,stroke_fill=(218,225,234,255))
     if stamp.width>max_width:
         stamp=stamp.resize((max_width,stamp.height),Image.Resampling.LANCZOS)
     hidden=round(stamp.width*fraction)
     nx=px-(stamp.width-hidden)
     ny=(H-stamp.height)//2
-    num_shadow=Image.new("RGBA",(W,H),(0,0,0,0))
-    dark=Image.new("RGBA",stamp.size,(0,0,0,200))
-    dark.putalpha(stamp.getchannel("A").point(lambda n: int(n*.8)))
-    num_shadow.alpha_composite(dark,(nx+4,ny+7))
-    canvas.alpha_composite(num_shadow.filter(ImageFilter.GaussianBlur(7)))
     canvas.alpha_composite(stamp,(nx,ny))
-    if opt["show_provider"] and provider_images:
-        icons=provider_images[:opt["provider_limit"]]
-        icon_side=58
-        x=panel_w-24-len(icons)*(icon_side+8)+8
-        for im in icons:
-            if im is not None:
-                tile=ImageOps.contain(im,(icon_side,icon_side),Image.Resampling.LANCZOS)
-                # Some transparent network wordmarks (e.g. black lettering)
-                # need a light badge to remain legible against dark artwork.
-                sample=im.convert("RGBA").copy()
-                sample.thumbnail((64,64))
-                samples=(sample.get_flattened_data() if hasattr(sample,"get_flattened_data") else list(sample.getdata()))
-                pixels=[p for p in samples if p[3]>=160]
-                has_transparency=any(p[3]<80 for p in samples)
-                dark_logo=bool(pixels) and has_transparency and sum(
-                    .2126*p[0]+.7152*p[1]+.0722*p[2] for p in pixels
-                )/len(pixels)<95
-                tile_base=Image.new("RGBA",(icon_side,icon_side),
-                    (240,242,245,255) if dark_logo else (22,24,30,250))
-                tile_base.alpha_composite(tile,((icon_side-tile.width)//2,(icon_side-tile.height)//2))
-                panel.alpha_composite(rounded_layer(tile_base,11),(x,22))
-                x+=icon_side+8
+    if opt["show_provider"] and provider_images and opt["provider_limit"]:
+        # A single free-floating mark, never a square or background tile.
+        mark=provider_images[0]
+        if mark.mode!="RGBA" or mark.getchannel("A").getextrema()[0]>=50:
+            mark=symbol_only(mark)
+        if mark is not None:
+            mark=ImageOps.contain(mark,(145,100),Image.Resampling.LANCZOS)
+            panel.alpha_composite(mark,(panel_w-24-mark.width,24))
 
-    # A restrained border and soft shadow keep the overlap obvious.
-    shadow=Image.new("RGBA",(W,H),(0,0,0,0))
-    ImageDraw.Draw(shadow).rounded_rectangle((px-5,py+3,px+panel_w+4,py+panel_h+10),radius=18,fill=(0,0,0,160))
-    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(10)))
     panel=rounded_layer(panel,17)
     pd=ImageDraw.Draw(panel)
     pd.rounded_rectangle((1,1,panel_w-2,panel_h-2),radius=17,outline=(255,255,255,42),width=2)
     canvas.alpha_composite(panel,(px,py))
-    return canvas.convert("RGB")
+    return canvas
 
 def safe_name(item):
     return hashlib.sha256(str(item["id"]).encode()).hexdigest()[:12]
@@ -437,14 +416,118 @@ def primary_brand(kind, detail, providers):
         network = {**network, **(info or {})}
     return network
 
+def brand_key(name):
+    name=re.sub(r"\s+(?:Standard with Ads|Premium Plus|with Ads|Amazon Channel|Apple TV Channel|Roku Premium Channel|Premium|Essential)$","",str(name or ""),flags=re.I)
+    key=re.sub(r"[^a-z0-9]+","",name.casefold())
+    return "appletv" if key in ("appletv","appletvplus") else key
+
+@functools.lru_cache(maxsize=8)
+def streaming_symbols(region):
+    # Look up official provider artwork by the identified brand, not by current
+    # availability of a particular series. This preserves its original network.
+    raw=tmdb("watch/providers/tv",watch_region=region)
+    return raw.get("results") or []
+
+def symbol_only(image):
+    """Trim transparent marks; remove a confidently identified flat tile.
+    If an opaque background cannot be separated reliably, do not show a square.
+    """
+    if image is None:
+        return None
+    im=image.convert("RGBA").copy()
+    if not im.getbbox():
+        return None
+    im=im.crop(im.getbbox())
+    im.thumbnail((500,500),Image.Resampling.LANCZOS)
+    w,h=im.size
+    px=im.load()
+    # Samples just inside the four sides catch flat or rounded-square tiles.
+    xs=[min(w-1,max(0,round((w-1)*v))) for v in (.20,.35,.50,.65,.80)]
+    ys=[min(h-1,max(0,round((h-1)*v))) for v in (.20,.35,.50,.65,.80)]
+    ix=max(0,min(w-1,round(w*.045))); iy=max(0,min(h-1,round(h*.045)))
+    samples=[px[x,y] for x in xs for y in (iy,h-1-iy)]+[px[x,y] for y in ys for x in (ix,w-1-ix)]
+    def distance(a,b): return max(abs(a[i]-b[i]) for i in range(3))
+    opaque=[x for x in samples if x[3]>225]
+    # Infer a background only when the edges predominantly have the same
+    # opaque color. Wide wordmarks with alpha are left alone.
+    candidate=max(opaque,key=lambda a:sum(distance(a,b)<18 for b in opaque),default=None)
+    alpha=im.getchannel("A")
+    had_alpha=alpha.getextrema()[0]<50
+    if candidate and (not had_alpha or .75<=w/h<=1.33) and sum(distance(x,candidate)<18 and x[3]>225 for x in samples)>=len(samples)*.75:
+        pixels=(im.get_flattened_data() if hasattr(im,"get_flattened_data") else list(im.getdata()))
+        new=[]
+        for value in pixels:
+            delta=distance(value,candidate)
+            factor=max(0,min(1,(delta-15)/24))
+            new.append((*value[:3],round(value[3]*factor)))
+        removed=sum(x[3]>225 and y[3]<50 for x,y in zip(pixels,new))
+        kept=sum(y[3]>100 for y in new)
+        if removed>=len(pixels)*.25 and kept>=len(pixels)*.008:
+            im.putdata(new)
+            return im.crop(im.getbbox()) if im.getbbox() else None
+    if had_alpha:
+        return im
+    # Non-square or complex opaque marks are not reliable cutouts.
+    return None
+
 def primary_brand_images(kind, detail, providers, opt):
     if not opt["show_provider"] or opt["provider_limit"] < 1:
         return []
-    choice = primary_brand(kind, detail, providers)
-    if choice is None or not choice.get("logo_path"):
+    choice=primary_brand(kind,detail,providers)
+    if choice is None:
         return []
-    im = provider_icon(choice["logo_path"])
-    return [im] if im is not None else []
+    key=brand_key(choice.get("name") or choice.get("provider_name"))
+    # Netflix and Apple TV use watch-provider app symbols rather than the
+    # network text wordmark. Match all candidates to the already selected brand.
+    paths=[]
+    if key in ("netflix","appletv"):
+        matches=[p for p in [*providers,*streaming_symbols(opt["region"])]
+                 if brand_key(p.get("name") or p.get("provider_name"))==key]
+        matches.sort(key=lambda p: len(str(p.get("name") or p.get("provider_name") or "")))
+        paths.extend(p.get("logo_path") for p in matches)
+    paths.append(choice.get("logo_path"))
+    seen=set()
+    for path in paths:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        mark=symbol_only(provider_icon(path))
+        if mark is not None:
+            return [mark]
+    return []
+
+def select_artwork(item,detail,tid,kind,opt):
+    # Prefer the actual backdrop URLs supplied by BetterPosters, including
+    # its provider-selected image. Compose labels only on unstyled artwork.
+    source_clean=first_good([item.get("background"),item.get("backdrop"),
+                            item.get("backdropUrl"),item.get("fanart")],wide=True)
+    clean=source_clean
+    if clean is None:
+        clean=wide_image(image_path(detail.get("backdrop_path")))
+    if opt["art_mode"] not in ("backdrop","layout"):
+        preferred=resolve_pattern(opt["wide_pattern"],item,tid,kind)
+        for candidate in (preferred,item.get("landscapePoster"),item.get("landscape_poster"),item.get("poster")):
+            art=wide_image(candidate)
+            if art is not None:
+                # A known pre-rendered BetterPosters image must be left intact.
+                host=urllib.parse.urlsplit(candidate).hostname or ""
+                styled=bool(candidate==preferred or host=="btttr.cc" or host.endswith(".btttr.cc"))
+                return art,clean,styled,"BetterPosters finished landscape" if styled else "BetterPosters catalog wide artwork"
+    if clean is not None:
+        return clean,clean,False,"BetterPosters catalog backdrop" if source_clean is not None else "TMDB fallback backdrop"
+    if opt["art_mode"] in ("backdrop","layout"):
+        for candidate in (item.get("landscapePoster"),item.get("landscape_poster"),item.get("poster")):
+            if not isinstance(candidate,str):
+                continue
+            host=urllib.parse.urlsplit(candidate).hostname or ""
+            if host=="btttr.cc" or host.endswith(".btttr.cc"):
+                continue # A finished image may have its own inseparable descriptors.
+            art=wide_image(candidate)
+            if art is not None:
+                return art,art,False,"BetterPosters catalog wide fallback"
+    # Avoid cropping a finished portrait into a landscape frame. Preserve the
+    # ranked title with a neutral fallback when no genuine wide image exists.
+    return placeholder(str(item.get("name") or "Untitled")),None,False,"placeholder (no wide image)"
 
 def build_item(kind, item, rank, cat, opt, site):
     tid=numeric_tmdb(item,kind)
@@ -455,22 +538,7 @@ def build_item(kind, item, rank, cat, opt, site):
     providers=dedupe_providers(raw,opt["region"],10)
     icons=primary_brand_images(kind,detail,providers,opt)
     cert=certification_for(detail,kind,opt["region"])
-    clean=first_good([item.get("background"),item.get("backdrop"),image_path(detail.get("backdrop_path"))],wide=True)
-    styled=False
-    art=None
-    if opt["art_mode"] != "backdrop":
-        preferred=resolve_pattern(opt["wide_pattern"],item,tid,kind)
-        for candidate in (preferred,item.get("landscapePoster"),item.get("landscape_poster"),item.get("poster")):
-            art=wide_image(candidate)
-            if art is not None:
-                host=urllib.parse.urlsplit(candidate).hostname or ""
-                styled=bool(candidate==preferred or host=="btttr.cc" or host.endswith(".btttr.cc"))
-                break
-    if art is None:
-        art=clean if clean is not None else first_good([item.get("poster"),image_path(detail.get("poster_path"),"w780")])
-        styled=False
-    if art is None:
-        art=placeholder(title)
+    art,clean,styled,art_source=select_artwork(item,detail,tid,kind,opt)
     logo=image_request(item.get("logo"))
     if logo is None and tid:
         logos=tmdb(f"{tmdb_kind}/{tid}/images",include_image_language="en,null").get("logos") or []
@@ -479,8 +547,8 @@ def build_item(kind, item, rank, cat, opt, site):
     card=render_card(rank,art,clean,title,logo,icons,(title,year,genres,rating,rating_label),cert,opt,styled)
     # Include build ID in filenames: clients must not keep yesterday's image.
     stem=f"{cat}-{rank:02}-{safe_name(item)}-{RELEASE}"
-    wide_file=stem+"-wide.jpg"
-    card.save(OUT/"img"/wide_file,"JPEG",quality=89,optimize=True)
+    wide_file=stem+"-wide.png"
+    card.save(OUT/"img"/wide_file,"PNG",optimize=True)
     bg_file=stem+"-bg.jpg"
     rgba_cover(clean if clean is not None else art,(1920,1080)).convert("RGB").save(OUT/"img"/bg_file,"JPEG",quality=86,optimize=True)
     meta={"id":item["id"],"type":kind,"name":title,
@@ -507,7 +575,7 @@ def build_item(kind, item, rank, cat, opt, site):
         logo.save(OUT/"img"/logo_file,"PNG")
         meta["logo"]=f"{site}/img/{logo_file}"
     # Do not publish private source artwork URLs or the configured manifest.
-    return meta,styled,len(icons)
+    return meta,art_source,len(icons)
 
 def public_site():
     site=env("SITE_URL").rstrip("/")
@@ -542,8 +610,8 @@ def main():
         write_json(OUT/"catalog"/kind/(catalog_id+".json"),{"metas":metas})
         catalogs.append({"type":kind,"id":catalog_id,"name":title,"showInHome":True,"pageSize":opt["count"]})
         cards=[]
-        for i,(m,styled,icons) in enumerate(results,1):
-            print(f"  #{i:02d} {m['name']} | artwork={'upstream wide' if styled else 'generated'} | {icons} provider logos")
+        for i,(m,art_source,icons) in enumerate(results,1):
+            print(f"  #{i:02d} {m['name']} | artwork={art_source} | {icons} provider logos")
             cards.append(f'<li><img loading="lazy" src="{html.escape(m["poster"],quote=True)}" alt=""><span>{i}. {html.escape(m["name"])}</span></li>')
         sections.append("<section><h2>"+html.escape(title)+"</h2><ol>"+"".join(cards)+"</ol></section>")
     badge=Image.new("RGBA",(256,256),(18,22,30,255)); d=ImageDraw.Draw(badge)
