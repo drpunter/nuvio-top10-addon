@@ -522,3 +522,4 @@ if __name__=="__main__":
         # Error text from our own validation is safe; remote URLs are never printed.
         print("Build failed:",type(e).__name__,str(e) if isinstance(e,(RuntimeError,ValueError)) else "",file=sys.stderr)
         raise SystemExit(1)
+
