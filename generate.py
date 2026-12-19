@@ -33,6 +33,9 @@ PANEL_W = round(PANEL_H * 2 / 3)
 # A fixed poster position, centered next to the numeral with pure black side margins.
 PANEL_X = 640
 PANEL_Y = (H - PANEL_H) // 2
+# Fixed to the approved preview: stale GitHub Actions environment variables
+# must not change how far any numeral extends behind its portrait.
+RANK_OVERLAP = .12
 RELEASE = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S")
 USER_AGENT = "NuvioRankedArtwork/2.0"
 CATALOGS = (
@@ -66,7 +69,7 @@ def options():
     return {
         "count": integer("TOP_N", 10, 1, 10),
         "region": env("REGION", "US").upper(),
-        "overlap": number("NUMBER_OVERLAP", .12, .08, .60),
+        "overlap": RANK_OVERLAP,
         "provider_limit": integer("MAX_PROVIDER_LOGOS", 1, 0, 1),
         "show_provider": flag("SHOW_PROVIDER_LOGOS"),
         "show_rating": flag("SHOW_RATING"),
@@ -1713,9 +1716,9 @@ def rank_layer(rank,opt):
     # Build hollow numerals independently from the artwork, then fade their
     # alpha horizontally so the outline disappears behind the portrait.
     digits=str(rank)
-    # A large overlap on a footless 1 would obscure its stem; limit it for 1
-    # and 10 but keep the existing configurable overlap on all other ranks.
-    fraction=min(opt["overlap"],.12) if rank in (1,10) else opt["overlap"]
+    # Apply the approved 12% overlap to every rank, independent of workflow
+    # environment or the passed options, including any legacy NUMBER_OVERLAP.
+    fraction=RANK_OVERLAP
     height=round(PANEL_H*.96)
     # Use the pre-rendered rank; 10 has a deliberately tightened gap.
     stamp=numeral_glyph(digits,height)
